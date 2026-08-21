@@ -1,35 +1,32 @@
-// Site-wide auth gate. Runs before every request (static pages and /api/*).
+// Site-wide auth gate — API ONLY. Static pages (index.html, login.html,
+// assets) are always served directly with no server-side redirect logic.
 //
-// Rules:
-//  - /login.html, /api/auth/login, and /assets/* are always allowed through.
-//  - Everything else requires a valid session cookie.
-//    - No/invalid session: HTML page requests get redirected to /login.html;
-//      everything else (API, etc.) gets a 401 JSON response.
-//  - The user's live record is checked on every request (not just what's
-//    baked into the signed token) so that deactivating an account or
-//    changing someone's role takes effect immediately, not just after
-//    their existing session expires.
-//  - Once a session is valid, write requests (POST/PUT/DELETE) to /api/* are
-//    blocked for the "Operator" role (view-only access) with a 403 response.
-//    User-management endpoints additionally require the "Super Admin" role
-//    (enforced inside functions/api/auth/users.js itself).
+// This is deliberately simpler than an earlier version that tried to
+// redirect unauthenticated HTML page requests server-side — that approach
+// collided with Cloudflare Pages' own clean-URL redirect behavior between
+// "/login.html" and "/login" and produced a redirect loop. Redirecting
+// based on login state is now handled entirely client-side: the app's own
+// JS calls /api/auth/me on load and sends itself to /login.html if that
+// comes back 401. The server's only job is to protect the *data* — every
+// /api/* route (other than login/setup) requires a valid session, and
+// write methods are blocked for the "Operator" (view-only) role.
 
 import { getCookie, verifySessionToken } from "./_shared/auth.js";
 
-const PUBLIC_PATHS = ["/login.html", "/login", "/api/auth/login", "/api/auth/setup"];
+const PUBLIC_API_PATHS = ["/api/auth/login", "/api/auth/setup"];
 const USERS_KEY = "users";
-
-function isPublic(pathname) {
-  if (PUBLIC_PATHS.includes(pathname)) return true;
-  if (pathname.startsWith("/assets/")) return true;
-  return false;
-}
 
 export async function onRequest({ request, next, env, data }) {
   const url = new URL(request.url);
   const pathname = url.pathname;
 
-  if (isPublic(pathname)) {
+  // Anything that isn't an API call — index.html, login.html, images, etc.
+  // — is served as-is. No redirects happen at this layer at all.
+  if (!pathname.startsWith("/api/")) {
+    return next();
+  }
+
+  if (PUBLIC_API_PATHS.includes(pathname)) {
     return next();
   }
 
@@ -46,8 +43,6 @@ export async function onRequest({ request, next, env, data }) {
   const token = getCookie(request, "rexi_session");
   let session = token ? await verifySessionToken(token, secret) : null;
 
-  const wantsHtml = pathname === "/" || pathname.endsWith(".html") || (!pathname.startsWith("/api/") && !pathname.includes("."));
-
   if (session) {
     // Re-check against the live user record so deactivation/role changes
     // apply immediately rather than waiting out the token's lifetime.
@@ -62,9 +57,6 @@ export async function onRequest({ request, next, env, data }) {
   }
 
   if (!session) {
-    if (wantsHtml) {
-      return Response.redirect(url.origin + "/login.html", 302);
-    }
     return new Response(JSON.stringify({ error: "Not authenticated" }), {
       status: 401,
       headers: { "content-type": "application/json" }
@@ -74,7 +66,7 @@ export async function onRequest({ request, next, env, data }) {
   // Enforce view-only role for write methods against the data API — but never
   // for a user's own account actions (logout, changing their own password).
   const SELF_SERVICE_WRITE_PATHS = ["/api/auth/logout", "/api/auth/change-password"];
-  if (pathname.startsWith("/api/") && ["POST", "PUT", "DELETE"].includes(request.method) && !SELF_SERVICE_WRITE_PATHS.includes(pathname)) {
+  if (["POST", "PUT", "DELETE"].includes(request.method) && !SELF_SERVICE_WRITE_PATHS.includes(pathname)) {
     if (session.role === "Operator") {
       return new Response(JSON.stringify({ error: "View-only account — ask an Admin to make changes." }), {
         status: 403,
