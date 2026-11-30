@@ -1,0 +1,6 @@
+name = "rexi-qms-dashboard"
+pages_build_output_dir = "public"
+
+[[kv_namespaces]]
+binding = "QMS_KV"
+id = "aa3c41929d584a5caa7f5e1a32563710"
